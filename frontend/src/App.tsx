@@ -9,7 +9,6 @@ import {
 } from "react-router-dom";
 
 import AdminDashboard from "./Pages/AdminDashboard";
-import "./App.css";
 
 function MainApp() {
   const [token, setToken] = useState<string | null>(

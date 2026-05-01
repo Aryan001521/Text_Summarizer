@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import axios from "axios";
+import "../App.css";
 
 interface LoginHistoryItem {
   username: string;
@@ -15,6 +16,7 @@ interface DashboardData {
 
 function AdminDashboard() {
   const [data, setData] = useState<DashboardData | null>(null);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     fetchDashboard();
@@ -22,67 +24,59 @@ function AdminDashboard() {
 
   const fetchDashboard = async () => {
     try {
+      const token = localStorage.getItem("token");
+
+      if (!token) {
+        setError("Please login first");
+        return;
+      }
+
       const res = await axios.get(
-        "http://127.0.0.1:8000/admin/dashboard"
+        "http://127.0.0.1:8000/admin/dashboard",
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        }
       );
 
       setData(res.data);
-    } catch (error) {
-      console.log(error);
+    } catch (err: any) {
+      if (err.response?.status === 403) {
+        setError("Not authorized (Admin only)");
+      } else {
+        setError("Failed to load dashboard");
+      }
     }
   };
 
+  if (error) {
+    return <h2 className="error">{error}</h2>;
+  }
+
   if (!data) {
-    return <h2>Loading Dashboard...</h2>;
+    return <h2 className="loading">Loading Dashboard...</h2>;
   }
 
   return (
-    <div style={{ padding: "30px" }}>
-      <h1>Admin Analytics Dashboard</h1>
+    <div className="dashboard-container">
+      <h1>🚀 Admin Analytics Dashboard</h1>
 
-      <div
-        style={{
-          display: "flex",
-          gap: "20px",
-          marginTop: "20px",
-        }}
-      >
-        <div
-          style={{
-            padding: "20px",
-            border: "1px solid #ddd",
-            borderRadius: "10px",
-          }}
-        >
+      <div className="dashboard-cards">
+        <div className="dashboard-card">
           <h2>Total Users</h2>
           <p>{data.total_users}</p>
         </div>
 
-        <div
-          style={{
-            padding: "20px",
-            border: "1px solid #ddd",
-            borderRadius: "10px",
-          }}
-        >
+        <div className="dashboard-card">
           <h2>Total Logins</h2>
           <p>{data.total_logins}</p>
         </div>
       </div>
 
-      <h2 style={{ marginTop: "40px" }}>
-        Login History
-      </h2>
+      <h2 className="section-title">📊 Login History</h2>
 
-      <table
-        border={1}
-        cellPadding={10}
-        style={{
-          marginTop: "20px",
-          width: "100%",
-          borderCollapse: "collapse",
-        }}
-      >
+      <table className="dashboard-table">
         <thead>
           <tr>
             <th>Username</th>
@@ -92,15 +86,13 @@ function AdminDashboard() {
         </thead>
 
         <tbody>
-          {data.login_history.map(
-            (item: LoginHistoryItem, index: number) => (
-              <tr key={index}>
-                <td>{item.username}</td>
-                <td>{item.email}</td>
-                <td>{item.login_time}</td>
-              </tr>
-            )
-          )}
+          {data.login_history.map((item, index) => (
+            <tr key={index}>
+              <td>{item.username}</td>
+              <td>{item.email}</td>
+              <td>{item.login_time}</td>
+            </tr>
+          ))}
         </tbody>
       </table>
     </div>

@@ -1,10 +1,13 @@
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from transformers import pipeline
-import PyPDF2
-import io
+from sqlalchemy.orm import Session
+from database import SessionLocal, engine
+from models import User, Base
+from jose import jwt
+from datetime import datetime, timedelta
+from pydantic import BaseModel
 
+# ---------------- APP ----------------
 app = FastAPI()
 
 # ---------------- CORS ----------------
@@ -16,95 +19,126 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ---------------- SAFE STATIC HANDLING ----------------
-# (Railway crash avoid: folder check)
-import os
-if os.path.exists("static"):
-    app.mount("/static", StaticFiles(directory="static"), name="static")
+# ---------------- ROUTER ----------------
+router = APIRouter()
 
-
-# ---------------- MODEL (LIGHTER SAFE OPTION) ----------------
-# NOTE: Railway 1GB RAM limit → heavy models crash
-summarizer = pipeline(
-    "text-generation",
-    model="distilgpt2"
-)
-
-
-# ---------------- KEYWORDS ----------------
-def extract_keywords(text):
-    words = text.split()
-    words = [w.strip(".,!?").lower() for w in words]
-
-    stop_words = [
-        "the", "is", "and", "a", "an", "of", "to",
-        "in", "for", "on", "with"
-    ]
-
-    keywords = []
-    for w in words:
-        if w not in stop_words and len(w) > 4:
-            if w not in keywords:
-                keywords.append(w)
-
-    return keywords[:10]
-
+# ---------------- DB INIT ----------------
+Base.metadata.create_all(bind=engine)
 
 # ---------------- HOME ----------------
 @app.get("/")
 def home():
-    return {"message": "AI Text Summarizer API Running 🚀"}
+    return {"message": "API Running 🚀"}
 
+# ---------------- CONFIG ----------------
+SECRET_KEY = "mysecretkey123"
+ALGORITHM = "HS256"
 
-# ---------------- SUMMARIZE ----------------
-@app.post("/summarize")
-async def summarize(
-    text: str = Form(None),
-    file: UploadFile = File(None)
-):
-
-    content = ""
-
-    # TEXT INPUT
-    if text:
-        content = text
-
-    # PDF INPUT
-    elif file:
-        pdf_bytes = await file.read()
-        pdf_reader = PyPDF2.PdfReader(io.BytesIO(pdf_bytes))
-
-        for page in pdf_reader.pages:
-            page_text = page.extract_text()
-            if page_text:
-                content += page_text
-
-    # ERROR HANDLING
-    if not content.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Please provide text or PDF file"
-        )
-
-    # LIMIT (important for Railway memory)
-    content = content[:1000]
-
-    # SAFE PROMPT
-    prompt = "summarize: " + content
-
+# ---------------- DB ----------------
+def get_db():
+    db = SessionLocal()
     try:
-        result = summarizer(prompt, max_length=100, do_sample=False)
-        summary = result[0]["generated_text"]
+        yield db
+    finally:
+        db.close()
 
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Summarization failed: {str(e)}"
-        )
+# ---------------- SCHEMAS ----------------
+class LoginRequest(BaseModel):
+    email: str
+    password: str
 
-    keywords = extract_keywords(content)
+class SignupRequest(BaseModel):
+    username: str
+    email: str
+    password: str
+
+# ---------------- JWT ----------------
+def create_token(data: dict):
+    payload = data.copy()
+    payload.update({
+        "exp": datetime.utcnow() + timedelta(hours=2)
+    })
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+
+# ---------------- SIGNUP ----------------
+@router.post("/signup")
+def signup(data: SignupRequest, db: Session = Depends(get_db)):
+
+    user_exists = db.query(User).filter(User.email == data.email).first()
+
+    if user_exists:
+        raise HTTPException(status_code=400, detail="Email already registered")
+
+    new_user = User(
+        username=data.username,
+        email=data.email,
+        password=data.password
+    )
+
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+
+    return {"message": "User created successfully"}
+
+# ---------------- LOGIN ----------------
+@router.post("/login")
+def login(data: LoginRequest, db: Session = Depends(get_db)):
+
+    user = db.query(User).filter(
+        User.email == data.email,
+        User.password == data.password
+    ).first()
+
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+
+    token = create_token({"email": user.email})
 
     return {
-        "summary": summary,
-        "keywords": keywords
+        "access_token": token,
+        "token_type": "bearer"
     }
+
+# ---------------- AUTH ----------------
+def get_current_user(authorization: str = Header(None)):
+
+    if not authorization:
+        raise HTTPException(status_code=401, detail="Token missing")
+
+    token = authorization.replace("Bearer ", "")
+
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        return payload
+    except:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+# ---------------- ADMIN DASHBOARD ----------------
+@router.get("/admin/dashboard")
+def admin_dashboard(
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+
+    #  Only admin allowed
+    if user["email"] != "admin@gmail.com":
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    users = db.query(User).all()
+
+    return {
+        "total_users": len(users),
+        "total_logins": len(users),
+        "login_history": [
+            {
+                "username": u.username,
+                "email": u.email,
+                "login_time": "N/A"
+            }
+            for u in users
+        ]
+    }
+
+# ---------------- INCLUDE ROUTER (LAST LINE) ----------------
+app.include_router(router)
